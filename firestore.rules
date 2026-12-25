@@ -1,0 +1,314 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// This security rules file assumes the following data structures
+// for the personal CBSE Class 12 Study Tracker web app:
+//
+// Document: users/{uid}
+// Document ID: Firebase Auth UID
+// Fields (all optional to support partial set(..., { merge: true }) updates):
+//   - completedTasks: map (max 300 keys) - Map of completed schedule task IDs
+//   - activeTimer: map or null - Current active paper timer state:
+//       - title: string (0..160 chars)
+//       - subject: string ('Physics' | 'Maths' | 'Chemistry')
+//       - mode: string ('countdown' | 'stopwatch')
+//       - targetDurationSec: number (60..86400)
+//       - status: string ('idle' | 'running' | 'paused' | 'finished')
+//       - accumulatedSec: number (0..86400)
+//       - segmentStartedAtMs: number (>= 0) or null
+//       - startedDate: string (0..10 chars) or null
+//       - updatedAt: number (>= 0, epoch ms)
+//   - paperFinishDraft: map or null - Unsaved paper finish form draft:
+//       - score: string (0..20 chars)
+//       - maxMarks: string (0..20 chars)
+//       - notes: string (0..2000 chars)
+//       - date: string (0..10 chars)
+//       - updatedAt: number (>= 0, epoch ms)
+//   - mistakeDraft: map or null - Unsaved mistake log form draft:
+//       - subject: string ('Physics' | 'Maths' | 'Chemistry')
+//       - chapter: string (0..120 chars)
+//       - topic: string (0..300 chars)
+//       - wrong: string (0..2000 chars)
+//       - correct: string (0..2000 chars)
+//       - date: string (0..10 chars)
+//       - updatedAt: number (>= 0, epoch ms)
+//   - updatedAt: number (>= 0, epoch ms)
+//
+// Subcollection: users/{uid}/papers/{paperId}
+// Document ID: paperId
+// Fields (all required):
+//   - id: string (1..100 chars, immutable on update)
+//   - subject: string ('Physics' | 'Maths' | 'Chemistry')
+//   - title: string (1..160 chars)
+//   - date: string (exact 10 chars, YYYY-MM-DD format)
+//   - timeTakenSec: number (0..86400)
+//   - score: number (0..1000)
+//   - maxMarks: number (> 0 and <= 1000)
+//   - notes: string (0..2000 chars)
+//   - mode: string ('countdown' | 'stopwatch')
+//   - createdAt: number (>= 0, epoch ms, immutable on update)
+//   - updatedAt: number (>= 0, epoch ms)
+//
+// Subcollection: users/{uid}/mistakes/{mistakeId}
+// Document ID: mistakeId
+// Fields (all required):
+//   - id: string (1..100 chars, immutable on update)
+//   - subject: string ('Physics' | 'Maths' | 'Chemistry')
+//   - chapter: string (0..120 chars)
+//   - topic: string (1..300 chars)
+//   - wrong: string (0..2000 chars)
+//   - correct: string (0..2000 chars)
+//   - date: string (exact 10 chars, YYYY-MM-DD format)
+//   - revised: bool
+//   - createdAt: number (>= 0, epoch ms, immutable on update)
+//   - updatedAt: number (>= 0, epoch ms)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the user is authenticated
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the authenticated user owns the path scoped by userId
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Validate that a map contains only the allowed keys
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    // Validate that a map contains all required keys
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    // Ensure specified fields cannot be modified on update
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // Validate a string's type and inclusive character length bounds
+    function isValidBoundedString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    // Validate YYYY-MM-DD date string format
+    // Note: checks format only, not calendar validity (e.g. Feb 30)
+    function isValidDateString(val) {
+      return val is string &&
+        val.size() == 10 &&
+        val.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    // Validate non-negative epoch millisecond timestamp number
+    function isValidTimestampMs(val) {
+      return val is number && val >= 0;
+    }
+
+    // Domain enum helpers
+    function isCoreSubject(val) {
+      return val in ['Physics', 'Maths', 'Chemistry'];
+    }
+
+    function isTimerMode(val) {
+      return val in ['countdown', 'stopwatch'];
+    }
+
+    function isTimerStatus(val) {
+      return val in ['idle', 'running', 'paused', 'finished'];
+    }
+
+    // ===============================================================
+    // Domain Validators (used in both create and update rules)
+    // ===============================================================
+
+    function isValidActiveTimer(timer) {
+      let keys = [
+        'title',
+        'subject',
+        'mode',
+        'targetDurationSec',
+        'status',
+        'accumulatedSec',
+        'segmentStartedAtMs',
+        'startedDate',
+        'updatedAt'
+      ];
+      return timer == null || (
+        timer is map &&
+        hasOnlyAllowedFields(timer, keys) &&
+        hasRequiredFields(timer, keys) &&
+        isValidBoundedString(timer.title, 0, 160) &&
+        isCoreSubject(timer.subject) &&
+        isTimerMode(timer.mode) &&
+        timer.targetDurationSec is number &&
+        timer.targetDurationSec >= 60 &&
+        timer.targetDurationSec <= 86400 &&
+        isTimerStatus(timer.status) &&
+        timer.accumulatedSec is number &&
+        timer.accumulatedSec >= 0 &&
+        timer.accumulatedSec <= 86400 &&
+        (timer.segmentStartedAtMs == null || isValidTimestampMs(timer.segmentStartedAtMs)) &&
+        (timer.startedDate == null || isValidBoundedString(timer.startedDate, 0, 10)) &&
+        isValidTimestampMs(timer.updatedAt)
+      );
+    }
+
+    function isValidPaperFinishDraft(draft) {
+      let keys = ['score', 'maxMarks', 'notes', 'date', 'updatedAt'];
+      return draft == null || (
+        draft is map &&
+        hasOnlyAllowedFields(draft, keys) &&
+        hasRequiredFields(draft, keys) &&
+        isValidBoundedString(draft.score, 0, 20) &&
+        isValidBoundedString(draft.maxMarks, 0, 20) &&
+        isValidBoundedString(draft.notes, 0, 2000) &&
+        isValidBoundedString(draft.date, 0, 10) &&
+        isValidTimestampMs(draft.updatedAt)
+      );
+    }
+
+    function isValidMistakeDraft(draft) {
+      let keys = ['subject', 'chapter', 'topic', 'wrong', 'correct', 'date', 'updatedAt'];
+      return draft == null || (
+        draft is map &&
+        hasOnlyAllowedFields(draft, keys) &&
+        hasRequiredFields(draft, keys) &&
+        isCoreSubject(draft.subject) &&
+        isValidBoundedString(draft.chapter, 0, 120) &&
+        isValidBoundedString(draft.topic, 0, 300) &&
+        isValidBoundedString(draft.wrong, 0, 2000) &&
+        isValidBoundedString(draft.correct, 0, 2000) &&
+        isValidBoundedString(draft.date, 0, 10) &&
+        isValidTimestampMs(draft.updatedAt)
+      );
+    }
+
+    function isValidUserState(data) {
+      let allowedKeys = [
+        'completedTasks',
+        'activeTimer',
+        'paperFinishDraft',
+        'mistakeDraft',
+        'updatedAt'
+      ];
+      return hasOnlyAllowedFields(data, allowedKeys) &&
+        (!('completedTasks' in data) || (
+          data.completedTasks is map &&
+          data.completedTasks.size() <= 300
+        )) &&
+        (!('activeTimer' in data) || isValidActiveTimer(data.activeTimer)) &&
+        (!('paperFinishDraft' in data) || isValidPaperFinishDraft(data.paperFinishDraft)) &&
+        (!('mistakeDraft' in data) || isValidMistakeDraft(data.mistakeDraft)) &&
+        (!('updatedAt' in data) || isValidTimestampMs(data.updatedAt));
+    }
+
+    function isValidPaper(data) {
+      let keys = [
+        'id',
+        'subject',
+        'title',
+        'date',
+        'timeTakenSec',
+        'score',
+        'maxMarks',
+        'notes',
+        'mode',
+        'createdAt',
+        'updatedAt'
+      ];
+      return hasOnlyAllowedFields(data, keys) &&
+        hasRequiredFields(data, keys) &&
+        isValidBoundedString(data.id, 1, 100) &&
+        isCoreSubject(data.subject) &&
+        isValidBoundedString(data.title, 1, 160) &&
+        isValidDateString(data.date) &&
+        data.timeTakenSec is number && data.timeTakenSec >= 0 && data.timeTakenSec <= 86400 &&
+        data.score is number && data.score >= 0 && data.score <= 1000 &&
+        data.maxMarks is number && data.maxMarks > 0 && data.maxMarks <= 1000 &&
+        isValidBoundedString(data.notes, 0, 2000) &&
+        isTimerMode(data.mode) &&
+        isValidTimestampMs(data.createdAt) &&
+        isValidTimestampMs(data.updatedAt);
+    }
+
+    function isValidMistake(data) {
+      let keys = [
+        'id',
+        'subject',
+        'chapter',
+        'topic',
+        'wrong',
+        'correct',
+        'date',
+        'revised',
+        'createdAt',
+        'updatedAt'
+      ];
+      return hasOnlyAllowedFields(data, keys) &&
+        hasRequiredFields(data, keys) &&
+        isValidBoundedString(data.id, 1, 100) &&
+        isCoreSubject(data.subject) &&
+        isValidBoundedString(data.chapter, 0, 120) &&
+        isValidBoundedString(data.topic, 1, 300) &&
+        isValidBoundedString(data.wrong, 0, 2000) &&
+        isValidBoundedString(data.correct, 0, 2000) &&
+        isValidDateString(data.date) &&
+        data.revised is bool &&
+        isValidTimestampMs(data.createdAt) &&
+        isValidTimestampMs(data.updatedAt);
+    }
+
+    // ===============================================================
+    // Default Deny All Paths
+    // ===============================================================
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ===============================================================
+    // User State & Drafts (Owner-Only)
+    // ===============================================================
+
+    match /users/{uid} {
+      allow read: if isOwner(uid);
+      allow create: if isOwner(uid) && isValidUserState(request.resource.data);
+      allow update: if isOwner(uid) && isValidUserState(request.resource.data);
+      allow delete: if isOwner(uid);
+
+      // Logged mock / sample papers (Owner-Only)
+      match /papers/{paperId} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) && isValidPaper(request.resource.data);
+        allow update: if isOwner(uid) &&
+          isValidPaper(request.resource.data) &&
+          areImmutableFieldsUnchanged(['id', 'createdAt']);
+        allow delete: if isOwner(uid);
+      }
+
+      // Logged mistakes (Owner-Only)
+      match /mistakes/{mistakeId} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) && isValidMistake(request.resource.data);
+        allow update: if isOwner(uid) &&
+          isValidMistake(request.resource.data) &&
+          areImmutableFieldsUnchanged(['id', 'createdAt']);
+        allow delete: if isOwner(uid);
+      }
+    }
+  }
+}
