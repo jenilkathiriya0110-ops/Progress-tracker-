@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   onAuthStateChanged,
   signInWithPopup,
@@ -18,25 +18,34 @@ import {
   Settings,
   Timer,
 } from 'lucide-react';
-import { SCHEDULE_END, SCHEDULE_START } from './data/schedule';
+import { SCHEDULE, SCHEDULE_END, SCHEDULE_START } from './data/schedule';
 import { auth, db, googleProvider, isFirebaseConfigured } from './lib/firebase';
-import { formatClock, formatHeaderDate, toLocalDateKey } from './lib/dateUtils';
-import { emptyStudyData, loadLocalStudyData, saveLocalStudyData } from './lib/storage';
+import { addDays, createId, formatClock, formatHeaderDate, toLocalDateKey } from './lib/dateUtils';
+import {
+  emptyStudyData,
+  loadGeminiApiKey,
+  loadLocalStudyData,
+  saveGeminiApiKey,
+  saveLocalStudyData,
+} from './lib/storage';
 import type {
   ActiveTimerState,
+  GeminiTaskAction,
   MistakeDraft,
   MistakeEntry,
   PaperEntry,
   PaperFinishDraft,
+  ScheduleTask,
   SyncStatus,
   TabId,
   ThemePreference,
   UserStudyData,
 } from './types';
-import { TodayTab } from './components/TodayTab';
+import { TodayTab, getMergedTasksForDate } from './components/TodayTab';
 import { PapersTab } from './components/PapersTab';
 import { MistakesTab } from './components/MistakesTab';
 import { SettingsDialog } from './components/SettingsDialog';
+import { GeminiAssistantDialog } from './components/GeminiAssistantDialog';
 
 function readStoredTheme(): ThemePreference {
   try {
@@ -75,6 +84,8 @@ export function App() {
   const [selectedDate, setSelectedDate] = useState<string>(clampedInitialDate);
   const [theme, setTheme] = useState<ThemePreference>(() => readStoredTheme());
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [aiOpen, setAiOpen] = useState(false);
+  const [geminiApiKey, setGeminiApiKey] = useState<string>(() => loadGeminiApiKey());
 
   const [isOnline, setIsOnline] = useState(() => navigator.onLine);
   const [user, setUser] = useState<User | null>(null);
@@ -135,7 +146,7 @@ export function App() {
       setUser(nextUser);
       setAuthError('');
       if (!nextUser) {
-        setSyncStatus(isFirebaseConfigured ? 'local' : 'local');
+        setSyncStatus('local');
       }
     });
   }, []);
@@ -156,6 +167,14 @@ export function App() {
             remote.completedTasks && typeof remote.completedTasks === 'object'
               ? remote.completedTasks
               : prev.completedTasks,
+          customTasks:
+            remote.customTasks && typeof remote.customTasks === 'object'
+              ? remote.customTasks
+              : prev.customTasks,
+          deletedTasks:
+            remote.deletedTasks && typeof remote.deletedTasks === 'object'
+              ? remote.deletedTasks
+              : prev.deletedTasks,
           activeTimer: remote.activeTimer !== undefined ? remote.activeTimer : prev.activeTimer,
           paperFinishDraft:
             remote.paperFinishDraft !== undefined ? remote.paperFinishDraft : prev.paperFinishDraft,
@@ -213,8 +232,8 @@ export function App() {
   const pendingFieldsRef = useRef<Partial<UserStudyData>>({});
 
   // Helper to push partial user doc fields to Firestore with offline status handling.
-  // Uses mergeFields (not merge: true) so deleted keys inside completedTasks are removed
-  // in Firestore instead of being deep-merged back in.
+  // Uses mergeFields (not merge: true) so deleted keys inside completedTasks / customTasks / deletedTasks
+  // are removed in Firestore instead of being deep-merged back in.
   const persistUserFields = useCallback(
     (payload: Partial<UserStudyData>, immediate = false) => {
       if (!db || !user) {
@@ -269,6 +288,123 @@ export function App() {
     },
     [persistUserFields]
   );
+
+  const handleDeleteTask = useCallback(
+    (taskId: string, dateKey: string) => {
+      const prev = dataRef.current;
+      const nextCompleted = { ...prev.completedTasks };
+      delete nextCompleted[taskId];
+
+      const nextCustom = { ...prev.customTasks };
+      const nextDeleted = { ...prev.deletedTasks };
+
+      if (taskId.startsWith('custom_')) {
+        const dayList = (nextCustom[dateKey] ?? []).filter((t) => t.id !== taskId);
+        if (dayList.length > 0) nextCustom[dateKey] = dayList;
+        else delete nextCustom[dateKey];
+      } else {
+        nextDeleted[taskId] = true;
+      }
+
+      const updatedAt = Date.now();
+      const nextData = {
+        ...prev,
+        completedTasks: nextCompleted,
+        customTasks: nextCustom,
+        deletedTasks: nextDeleted,
+        updatedAt,
+      };
+      dataRef.current = nextData;
+      setData(nextData);
+      persistUserFields(
+        {
+          completedTasks: nextCompleted,
+          customTasks: nextCustom,
+          deletedTasks: nextDeleted,
+        },
+        true
+      );
+    },
+    [persistUserFields]
+  );
+
+  const handleApplyGeminiActions = useCallback(
+    (actions: GeminiTaskAction[]) => {
+      const prev = dataRef.current;
+      const nextCompleted = { ...prev.completedTasks };
+      const nextCustom: Record<string, ScheduleTask[]> = {};
+      for (const [k, v] of Object.entries(prev.customTasks)) {
+        nextCustom[k] = [...v];
+      }
+      const nextDeleted = { ...prev.deletedTasks };
+
+      const removeTask = (taskId: string, dateKey: string) => {
+        delete nextCompleted[taskId];
+        if (taskId.startsWith('custom_')) {
+          const filtered = (nextCustom[dateKey] ?? []).filter((t) => t.id !== taskId);
+          if (filtered.length > 0) nextCustom[dateKey] = filtered;
+          else delete nextCustom[dateKey];
+        } else {
+          nextDeleted[taskId] = true;
+        }
+      };
+
+      const addTask = (dateKey: string, task: Omit<ScheduleTask, 'id'>) => {
+        const newTask: ScheduleTask = {
+          id: createId('custom'),
+          subject: task.subject,
+          label: task.label,
+          title: task.title,
+        };
+        nextCustom[dateKey] = [...(nextCustom[dateKey] ?? []), newTask];
+      };
+
+      for (const action of actions) {
+        if (action.type === 'add') {
+          addTask(action.date, {
+            subject: action.subject,
+            label: action.label,
+            title: action.title,
+          });
+        } else if (action.type === 'delete') {
+          removeTask(action.taskId, action.date);
+        } else if (action.type === 'move') {
+          removeTask(action.taskId, action.fromDate);
+          addTask(action.toDate, {
+            subject: action.subject,
+            label: action.label,
+            title: action.title,
+          });
+        }
+      }
+
+      const updatedAt = Date.now();
+      const nextData = {
+        ...prev,
+        completedTasks: nextCompleted,
+        customTasks: nextCustom,
+        deletedTasks: nextDeleted,
+        updatedAt,
+      };
+      dataRef.current = nextData;
+      setData(nextData);
+      persistUserFields(
+        {
+          completedTasks: nextCompleted,
+          customTasks: nextCustom,
+          deletedTasks: nextDeleted,
+        },
+        true
+      );
+    },
+    [persistUserFields]
+  );
+
+  const handleSaveGeminiKey = useCallback((key: string) => {
+    const trimmed = key.trim();
+    saveGeminiApiKey(trimmed);
+    setGeminiApiKey(trimmed);
+  }, []);
 
   const handleUpdateTimer = useCallback(
     (timer: ActiveTimerState | null) => {
@@ -374,6 +510,45 @@ export function App() {
     [user]
   );
 
+  // Build schedule window context for Gemini (today + selectedDate + next 5 days)
+  const geminiContextDays = useMemo(() => {
+    const dateSet = new Set<string>([todayKey, selectedDate]);
+    for (let i = -1; i <= 5; i++) {
+      dateSet.add(addDays(todayKey, i));
+      dateSet.add(addDays(selectedDate, i));
+    }
+    return Array.from(dateSet)
+      .sort()
+      .map((date) => ({
+        date,
+        tasks: getMergedTasksForDate(date, data.customTasks, data.deletedTasks).map((t) => ({
+          id: t.id,
+          subject: t.subject,
+          label: t.label,
+          title: t.title,
+          completed: Boolean(data.completedTasks[t.id]),
+        })),
+      }));
+  }, [todayKey, selectedDate, data.customTasks, data.deletedTasks, data.completedTasks]);
+
+  const geminiBacklogTasks = useMemo(() => {
+    const pastDates = Array.from(
+      new Set([
+        ...SCHEDULE.filter((d) => d.date < todayKey).map((d) => d.date),
+        ...Object.keys(data.customTasks).filter((d) => d < todayKey),
+      ])
+    ).sort();
+    const list: Array<{ date: string; task: ScheduleTask }> = [];
+    for (const date of pastDates) {
+      for (const task of getMergedTasksForDate(date, data.customTasks, data.deletedTasks)) {
+        if (!data.completedTasks[task.id] && !task.isExam) {
+          list.push({ date, task });
+        }
+      }
+    }
+    return list;
+  }, [todayKey, data.customTasks, data.deletedTasks, data.completedTasks]);
+
   async function handleSignIn() {
     if (!auth || !googleProvider) return;
     setAuthError('');
@@ -452,7 +627,11 @@ export function App() {
             selectedDate={selectedDate}
             onSelectDate={setSelectedDate}
             completedTasks={data.completedTasks}
+            customTasks={data.customTasks}
+            deletedTasks={data.deletedTasks}
             onToggleTask={handleToggleTask}
+            onDeleteTask={handleDeleteTask}
+            onOpenAiAssistant={() => setAiOpen(true)}
           />
         )}
 
@@ -528,6 +707,20 @@ export function App() {
         onSignIn={handleSignIn}
         onSignOut={handleSignOut}
         authError={authError}
+        geminiApiKey={geminiApiKey}
+        onSaveGeminiApiKey={handleSaveGeminiKey}
+      />
+
+      <GeminiAssistantDialog
+        open={aiOpen}
+        onClose={() => setAiOpen(false)}
+        apiKey={geminiApiKey}
+        onOpenSettings={() => setSettingsOpen(true)}
+        todayKey={todayKey}
+        selectedDate={selectedDate}
+        contextDays={geminiContextDays}
+        backlogTasks={geminiBacklogTasks}
+        onApplyActions={handleApplyGeminiActions}
       />
     </div>
   );

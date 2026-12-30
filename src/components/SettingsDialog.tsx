@@ -1,5 +1,5 @@
-import { useEffect, useRef } from 'react';
-import { LogOut, Monitor, Moon, Sun, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Eye, EyeOff, LogOut, Monitor, Moon, Sparkles, Sun, X } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import type { ThemePreference } from '../types';
 import { isFirebaseConfigured } from '../lib/firebase';
@@ -13,6 +13,8 @@ interface SettingsDialogProps {
   onSignIn: () => void;
   onSignOut: () => void;
   authError: string;
+  geminiApiKey: string;
+  onSaveGeminiApiKey: (key: string) => void;
 }
 
 export function SettingsDialog({
@@ -24,13 +26,25 @@ export function SettingsDialog({
   onSignIn,
   onSignOut,
   authError,
+  geminiApiKey,
+  onSaveGeminiApiKey,
 }: SettingsDialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
+  const [keyInput, setKeyInput] = useState(geminiApiKey);
+  const [showKey, setShowKey] = useState(false);
+  const [keySavedMsg, setKeySavedMsg] = useState('');
+
+  useEffect(() => {
+    setKeyInput(geminiApiKey);
+  }, [geminiApiKey, open]);
 
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;
-    if (open && !dialog.open) dialog.showModal();
+    if (open && !dialog.open) {
+      setKeySavedMsg('');
+      dialog.showModal();
+    }
     if (!open && dialog.open) dialog.close();
   }, [open]);
 
@@ -55,6 +69,12 @@ export function SettingsDialog({
     };
   }, []);
 
+  function handleSaveKey(e: React.FormEvent) {
+    e.preventDefault();
+    onSaveGeminiApiKey(keyInput);
+    setKeySavedMsg(keyInput.trim() ? 'Saved locally on this device.' : 'Gemini API key cleared.');
+  }
+
   return (
     <dialog
       ref={ref}
@@ -71,7 +91,7 @@ export function SettingsDialog({
       </div>
 
       {/* Appearance */}
-      <div style={{ marginBottom: 18 }}>
+      <div style={{ marginBottom: 16 }}>
         <div className="field-label" style={{ marginBottom: 8 }}>Appearance</div>
         <div className="segmented-control" style={{ marginBottom: 0 }}>
           <button
@@ -99,6 +119,67 @@ export function SettingsDialog({
             <Moon size={15} /> Dark
           </button>
         </div>
+      </div>
+
+      {/* Gemini AI Assistant Key */}
+      <div className="glass-card-tight" style={{ display: 'flex', flexDirection: 'column', gap: 10, marginBottom: 14 }}>
+        <div className="field-label" style={{ paddingLeft: 0, display: 'flex', alignItems: 'center', gap: 6 }}>
+          <Sparkles size={14} color="#8b7cf6" /> Gemini AI Assistant
+        </div>
+        <p className="backlog-date-chip" style={{ margin: 0, lineHeight: 1.4 }}>
+          Stored only in this browser&apos;s local storage (never pushed to GitHub or Firestore). Get a free key at{' '}
+          <a href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer" style={{ color: 'inherit', fontWeight: 700 }}>
+            Google AI Studio
+          </a>.
+        </p>
+        <form onSubmit={handleSaveKey} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <div style={{ display: 'flex', gap: 6 }}>
+            <input
+              type={showKey ? 'text' : 'password'}
+              className="glass-input"
+              placeholder="Paste AIza... Gemini API key"
+              value={keyInput}
+              onChange={(e) => {
+                setKeyInput(e.target.value);
+                setKeySavedMsg('');
+              }}
+              aria-label="Gemini API key"
+              autoComplete="off"
+            />
+            <button
+              type="button"
+              className="icon-circle-btn"
+              onClick={() => setShowKey((v) => !v)}
+              aria-label={showKey ? 'Hide API key' : 'Show API key'}
+              style={{ flexShrink: 0 }}
+            >
+              {showKey ? <EyeOff size={17} /> : <Eye size={17} />}
+            </button>
+          </div>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button type="submit" className="pill-btn primary" style={{ flex: 1 }}>
+              Save Key
+            </button>
+            {geminiApiKey && (
+              <button
+                type="button"
+                className="pill-btn danger"
+                onClick={() => {
+                  setKeyInput('');
+                  onSaveGeminiApiKey('');
+                  setKeySavedMsg('Gemini API key cleared.');
+                }}
+              >
+                Clear
+              </button>
+            )}
+          </div>
+          {keySavedMsg && (
+            <span className="backlog-date-chip" style={{ color: '#10b981', fontWeight: 700 }}>
+              {keySavedMsg}
+            </span>
+          )}
+        </form>
       </div>
 
       {/* Account / Cloud Sync */}

@@ -101,8 +101,42 @@ export type SyncStatus =
   | 'offline'
   | 'error';
 
+export interface GeminiAddAction {
+  type: 'add';
+  date: string; // YYYY-MM-DD
+  subject: TaskSubject;
+  label: string;
+  title: string;
+}
+
+export interface GeminiDeleteAction {
+  type: 'delete';
+  taskId: string;
+  date: string; // YYYY-MM-DD
+  title: string;
+}
+
+export interface GeminiMoveAction {
+  type: 'move';
+  taskId: string;
+  fromDate: string; // YYYY-MM-DD
+  toDate: string; // YYYY-MM-DD
+  subject: TaskSubject;
+  label: string;
+  title: string;
+}
+
+export type GeminiTaskAction = GeminiAddAction | GeminiDeleteAction | GeminiMoveAction;
+
+export interface GeminiPlanResponse {
+  reply: string;
+  actions: GeminiTaskAction[];
+}
+
 export interface UserStudyData {
   completedTasks: Record<string, boolean>; // taskId -> true
+  customTasks: Record<string, ScheduleTask[]>; // dateKey -> added tasks
+  deletedTasks: Record<string, boolean>; // taskId -> true
   papers: PaperEntry[];
   mistakes: MistakeEntry[];
   activeTimer: ActiveTimerState | null;

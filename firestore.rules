@@ -11,6 +11,8 @@ rules_version = '2';
 // Document ID: Firebase Auth UID
 // Fields (all optional to support partial set(..., { merge: true }) updates):
 //   - completedTasks: map (max 300 keys) - Map of completed schedule task IDs
+//   - customTasks: map (max 150 date keys) - Map of date string to array of added ScheduleTask objects
+//   - deletedTasks: map (max 300 keys) - Map of taskId to bool for soft-deleting schedule tasks
 //   - activeTimer: map or null - Current active paper timer state:
 //       - title: string (0..160 chars)
 //       - subject: string ('Physics' | 'Maths' | 'Chemistry')
@@ -200,6 +202,8 @@ service cloud.firestore {
     function isValidUserState(data) {
       let allowedKeys = [
         'completedTasks',
+        'customTasks',
+        'deletedTasks',
         'activeTimer',
         'paperFinishDraft',
         'mistakeDraft',
@@ -209,6 +213,14 @@ service cloud.firestore {
         (!('completedTasks' in data) || (
           data.completedTasks is map &&
           data.completedTasks.size() <= 300
+        )) &&
+        (!('customTasks' in data) || (
+          data.customTasks is map &&
+          data.customTasks.size() <= 150
+        )) &&
+        (!('deletedTasks' in data) || (
+          data.deletedTasks is map &&
+          data.deletedTasks.size() <= 300
         )) &&
         (!('activeTimer' in data) || isValidActiveTimer(data.activeTimer)) &&
         (!('paperFinishDraft' in data) || isValidPaperFinishDraft(data.paperFinishDraft)) &&

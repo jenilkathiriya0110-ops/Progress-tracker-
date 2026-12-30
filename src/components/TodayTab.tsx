@@ -7,17 +7,34 @@ import {
   Circle,
   ListChecks,
   Sparkles,
+  Trash2,
 } from 'lucide-react';
+import { useState } from 'react';
 import { EXAMS, SCHEDULE, SCHEDULE_BY_DATE, SCHEDULE_END, SCHEDULE_START } from '../data/schedule';
 import { addDays, daysBetween, formatReadableDate, formatShortDate } from '../lib/dateUtils';
 import type { ScheduleTask } from '../types';
+import { ConfirmDialog } from './ConfirmDialog';
 
 interface TodayTabProps {
   todayKey: string;
   selectedDate: string;
   onSelectDate: (dateKey: string) => void;
   completedTasks: Record<string, boolean>;
+  customTasks: Record<string, ScheduleTask[]>;
+  deletedTasks: Record<string, boolean>;
   onToggleTask: (taskId: string) => void;
+  onDeleteTask: (taskId: string, dateKey: string) => void;
+  onOpenAiAssistant: () => void;
+}
+
+export function getMergedTasksForDate(
+  dateKey: string,
+  customTasks: Record<string, ScheduleTask[]>,
+  deletedTasks: Record<string, boolean>
+): ScheduleTask[] {
+  const base = SCHEDULE_BY_DATE[dateKey]?.tasks ?? [];
+  const added = customTasks[dateKey] ?? [];
+  return [...base, ...added].filter((t) => !deletedTasks[t.id]);
 }
 
 export function TodayTab({
@@ -25,10 +42,16 @@ export function TodayTab({
   selectedDate,
   onSelectDate,
   completedTasks,
+  customTasks,
+  deletedTasks,
   onToggleTask,
+  onDeleteTask,
+  onOpenAiAssistant,
 }: TodayTabProps) {
+  const [deleteTarget, setDeleteTarget] = useState<{ task: ScheduleTask; date: string } | null>(null);
+
   const dayData = SCHEDULE_BY_DATE[selectedDate];
-  const tasks = dayData?.tasks ?? [];
+  const tasks = getMergedTasksForDate(selectedDate, customTasks, deletedTasks);
   const totalCount = tasks.length;
   const doneCount = tasks.filter((t) => completedTasks[t.id]).length;
   const pendingCount = totalCount - doneCount;
@@ -39,13 +62,20 @@ export function TodayTab({
   const circumference = 2 * Math.PI * radius;
   const dashOffset = circumference - (pct / 100) * circumference;
 
-  // Backlog: unfinished tasks from all schedule days strictly before todayKey
+  // Backlog: unfinished, non-deleted tasks from all dates strictly before todayKey
+  const allPastDates = Array.from(
+    new Set([
+      ...SCHEDULE.filter((d) => d.date < todayKey).map((d) => d.date),
+      ...Object.keys(customTasks).filter((d) => d < todayKey),
+    ])
+  ).sort();
+
   const backlogItems: Array<{ date: string; task: ScheduleTask }> = [];
-  for (const day of SCHEDULE) {
-    if (day.date >= todayKey) break;
-    for (const task of day.tasks) {
+  for (const date of allPastDates) {
+    const dayTasks = getMergedTasksForDate(date, customTasks, deletedTasks);
+    for (const task of dayTasks) {
       if (!completedTasks[task.id] && !task.isExam) {
-        backlogItems.push({ date: day.date, task });
+        backlogItems.push({ date, task });
       }
     }
   }
@@ -81,7 +111,7 @@ export function TodayTab({
         </div>
       </section>
 
-      {/* Date Navigation */}
+      {/* Date Navigation + Gemini AI Adjust button */}
       <div className="date-nav">
         <div className="date-nav-pill">
           <button
@@ -123,6 +153,16 @@ export function TodayTab({
           <Calendar size={16} />
           Today
         </button>
+
+        <button
+          type="button"
+          className="pill-btn lime"
+          onClick={onOpenAiAssistant}
+          aria-label="Open Gemini AI schedule assistant"
+        >
+          <Sparkles size={16} />
+          AI Adjust
+        </button>
       </div>
 
       {/* Main two-column layout on iPad */}
@@ -133,7 +173,7 @@ export function TodayTab({
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
               <span className="phase-badge">
                 <Sparkles size={13} />
-                {dayData ? dayData.phaseTitle : 'Outside Schedule'}
+                {dayData ? dayData.phaseTitle : 'Custom Day'}
               </span>
               <span style={{ fontSize: '0.8rem', color: 'rgba(255,255,255,0.72)', fontWeight: 600 }}>
                 {formatReadableDate(selectedDate, { weekday: 'short', day: 'numeric', month: 'short' })}
@@ -201,7 +241,7 @@ export function TodayTab({
 
             {tasks.length === 0 ? (
               <div className="empty-state">
-                No scheduled tasks for this date. Use the arrows or picker between 23 Dec 2026 and 31 Mar 2027.
+                No tasks for this date. Tap <strong>AI Adjust</strong> to add tasks if something comes up!
               </div>
             ) : (
               <div className="task-list">
@@ -211,8 +251,9 @@ export function TodayTab({
                     <div
                       key={task.id}
                       className={`task-item${checked ? ' completed' : ''}${task.isExam ? ' exam-day' : ''}`}
+                      style={{ display: 'flex', alignItems: 'center', gap: 6 }}
                     >
-                      <label className="task-label-row">
+                      <label className="task-label-row" style={{ flex: 1 }}>
                         <input
                           type="checkbox"
                           className="checkbox-custom"
@@ -222,10 +263,34 @@ export function TodayTab({
                         <div className="task-body">
                           <div className="task-meta-row">
                             <span className={`subject-chip ${task.subject}`}>{task.label}</span>
+                            {task.id.startsWith('custom_') && (
+                              <span className="backlog-date-chip">AI / Custom</span>
+                            )}
                           </div>
                           <span className="task-title">{task.title}</span>
                         </div>
                       </label>
+                      {!task.isExam && (
+                        <button
+                          type="button"
+                          className="icon-circle-btn"
+                          style={{
+                            width: 40,
+                            height: 40,
+                            minInlineSize: 40,
+                            minBlockSize: 40,
+                            boxShadow: 'none',
+                            border: 'none',
+                            background: 'transparent',
+                            color: 'var(--text-muted)',
+                            flexShrink: 0,
+                          }}
+                          aria-label={`Delete task ${task.title}`}
+                          onClick={() => setDeleteTarget({ task, date: selectedDate })}
+                        >
+                          <Trash2 size={16} />
+                        </button>
+                      )}
                     </div>
                   );
                 })}
@@ -251,8 +316,8 @@ export function TodayTab({
           ) : (
             <div className="task-list">
               {backlogItems.map(({ date, task }) => (
-                <div key={task.id} className="task-item">
-                  <label className="task-label-row">
+                <div key={task.id} className="task-item" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <label className="task-label-row" style={{ flex: 1 }}>
                     <input
                       type="checkbox"
                       className="checkbox-custom"
@@ -267,12 +332,46 @@ export function TodayTab({
                       <span className="task-title">{task.title}</span>
                     </div>
                   </label>
+                  <button
+                    type="button"
+                    className="icon-circle-btn"
+                    style={{
+                      width: 40,
+                      height: 40,
+                      minInlineSize: 40,
+                      minBlockSize: 40,
+                      boxShadow: 'none',
+                      border: 'none',
+                      background: 'transparent',
+                      color: 'var(--text-muted)',
+                      flexShrink: 0,
+                    }}
+                    aria-label={`Delete backlog task ${task.title}`}
+                    onClick={() => setDeleteTarget({ task, date })}
+                  >
+                    <Trash2 size={16} />
+                  </button>
                 </div>
               ))}
             </div>
           )}
         </section>
       </div>
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="Delete this task?"
+        message={
+          deleteTarget
+            ? `Remove "${deleteTarget.task.title}" from ${formatShortDate(deleteTarget.date)}?`
+            : ''
+        }
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={() => {
+          if (deleteTarget) onDeleteTask(deleteTarget.task.id, deleteTarget.date);
+          setDeleteTarget(null);
+        }}
+      />
     </div>
   );
 }
