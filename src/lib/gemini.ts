@@ -104,40 +104,60 @@ Rules:
     required: ['reply', 'actions'],
   };
 
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(
-    trimmedKey
-  )}`;
+  const MODEL_CANDIDATES = [
+    'gemini-flash-latest',
+    'gemini-3.5-flash',
+    'gemini-3.1-flash-lite',
+  ];
 
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      systemInstruction: {
-        parts: [{ text: systemInstruction }],
+  const requestBody = JSON.stringify({
+    systemInstruction: {
+      parts: [{ text: systemInstruction }],
+    },
+    contents: [
+      {
+        role: 'user',
+        parts: [{ text: JSON.stringify(userPayload) }],
       },
-      contents: [
-        {
-          role: 'user',
-          parts: [{ text: JSON.stringify(userPayload) }],
-        },
-      ],
-      generationConfig: {
-        temperature: 0.2,
-        responseMimeType: 'application/json',
-        responseSchema,
-      },
-    }),
+    ],
+    generationConfig: {
+      temperature: 0.2,
+      responseMimeType: 'application/json',
+      responseSchema,
+    },
   });
 
-  if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    if (res.status === 400 || res.status === 401 || res.status === 403) {
+  let res: Response | null = null;
+  let lastErrText = '';
+  for (const model of MODEL_CANDIDATES) {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
+      trimmedKey
+    )}`;
+    const attempt = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: requestBody,
+    });
+    if (attempt.ok) {
+      res = attempt;
+      break;
+    }
+    lastErrText = await attempt.text().catch(() => '');
+    res = attempt;
+    if (attempt.status !== 404 && attempt.status !== 429) {
+      break;
+    }
+  }
+
+  if (!res || !res.ok) {
+    const status = res?.status ?? 0;
+    if (status === 400 || status === 401 || status === 403) {
       throw new Error('Gemini API key was rejected. Check your key in Settings.');
     }
-    if (res.status === 429) {
+    if (status === 429) {
       throw new Error('Gemini API rate limit hit. Wait a minute and try again.');
     }
-    throw new Error(`Gemini request failed (${res.status}). ${errText.slice(0, 120)}`);
+    throw new Error(`Gemini request failed (${status}). ${lastErrText.slice(0, 120)}`);
   }
 
   const data = (await res.json()) as {
