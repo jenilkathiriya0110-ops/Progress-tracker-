@@ -1,4 +1,4 @@
-const CACHE_NAME = 'cbse-tracker-v4';
+const CACHE_NAME = 'cbse-tracker-v5';
 const APP_SHELL = ['/', '/index.html', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png', '/apple-touch-icon.png'];
 
 self.addEventListener('install', (event) => {

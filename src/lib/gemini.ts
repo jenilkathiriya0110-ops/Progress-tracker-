@@ -107,6 +107,7 @@ Rules:
   const MODEL_CANDIDATES = [
     'gemini-flash-latest',
     'gemini-3.5-flash',
+    'gemini-3-flash-preview',
     'gemini-3.1-flash-lite',
   ];
 
@@ -127,25 +128,31 @@ Rules:
     },
   });
 
+  const RETRYABLE_STATUSES = new Set([404, 429, 500, 502, 503, 504]);
+
   let res: Response | null = null;
   let lastErrText = '';
   for (const model of MODEL_CANDIDATES) {
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
       trimmedKey
     )}`;
-    const attempt = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: requestBody,
-    });
-    if (attempt.ok) {
+    try {
+      const attempt = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: requestBody,
+      });
+      if (attempt.ok) {
+        res = attempt;
+        break;
+      }
+      lastErrText = await attempt.text().catch(() => '');
       res = attempt;
-      break;
-    }
-    lastErrText = await attempt.text().catch(() => '');
-    res = attempt;
-    if (attempt.status !== 404 && attempt.status !== 429) {
-      break;
+      if (!RETRYABLE_STATUSES.has(attempt.status)) {
+        break;
+      }
+    } catch (err) {
+      lastErrText = err instanceof Error ? err.message : 'Network error';
     }
   }
 
@@ -156,6 +163,9 @@ Rules:
     }
     if (status === 429) {
       throw new Error('Gemini API rate limit hit. Wait a minute and try again.');
+    }
+    if (status === 503 || status === 504 || status === 500 || status === 502) {
+      throw new Error('Gemini is temporarily busy across all fallback models. Please try again in a few seconds.');
     }
     throw new Error(`Gemini request failed (${status}). ${lastErrText.slice(0, 120)}`);
   }
