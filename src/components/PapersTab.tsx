@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Check,
+  Maximize2,
   Pause,
   Pencil,
   Play,
@@ -59,6 +60,8 @@ export function PapersTab({
   const [editingPaper, setEditingPaper] = useState<PaperEntry | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<PaperEntry | null>(null);
   const [formError, setFormError] = useState('');
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const fullscreenRef = useRef<HTMLButtonElement>(null);
 
   // Keep ticking UI every second while timer is running
   useEffect(() => {
@@ -76,6 +79,67 @@ export function PapersTab({
       document.removeEventListener('visibilitychange', onVis);
     };
   }, [activeTimer?.status]);
+
+  // Keep screen awake & handle Escape / browser fullscreen exit while in fullscreen focus clock
+  useEffect(() => {
+    if (!isFullscreen) return;
+
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsFullscreen(false);
+      }
+    };
+    let enteredNativeFullscreen = false;
+    const onFsChange = () => {
+      if (enteredNativeFullscreen && !document.fullscreenElement) {
+        setIsFullscreen(false);
+      }
+    };
+
+    window.addEventListener('keydown', onKey);
+    document.addEventListener('fullscreenchange', onFsChange);
+
+    // Best-effort native fullscreen (works on desktop & iPad; iOS Safari falls back gracefully to fixed 100dvh overlay)
+    const el = fullscreenRef.current;
+    if (el && typeof el.requestFullscreen === 'function' && !document.fullscreenElement) {
+      el.requestFullscreen()
+        .then(() => {
+          enteredNativeFullscreen = true;
+        })
+        .catch(() => {});
+    }
+
+    // Best-effort Screen Wake Lock so iPhone/iPad stays awake during the exam paper
+    let wakeLock: { release: () => Promise<void> } | null = null;
+    const requestWakeLock = () => {
+      const nav = navigator as Navigator & {
+        wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> };
+      };
+      if (nav.wakeLock) {
+        nav.wakeLock
+          .request('screen')
+          .then((lock) => {
+            wakeLock = lock;
+          })
+          .catch(() => {});
+      }
+    };
+    requestWakeLock();
+    const onVis = () => {
+      if (document.visibilityState === 'visible') requestWakeLock();
+    };
+    document.addEventListener('visibilitychange', onVis);
+
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      document.removeEventListener('fullscreenchange', onFsChange);
+      document.removeEventListener('visibilitychange', onVis);
+      if (wakeLock) wakeLock.release().catch(() => {});
+      if (document.fullscreenElement && typeof document.exitFullscreen === 'function') {
+        document.exitFullscreen().catch(() => {});
+      }
+    };
+  }, [isFullscreen]);
 
   // Sync draft form values when logging finished paper
   const draft: PaperFinishDraft = finishDraft ?? {
@@ -255,7 +319,7 @@ export function PapersTab({
                 <TimerIcon size={13} />
                 {activeTimer ? `${activeTimer.subject} · ${activeTimer.title}` : 'New Mock Paper'}
               </span>
-              {!activeTimer && (
+              {!activeTimer ? (
                 <div className="mode-toggle" role="group" aria-label="Timer mode">
                   <button
                     type="button"
@@ -272,6 +336,23 @@ export function PapersTab({
                     Stopwatch
                   </button>
                 </div>
+              ) : (
+                <button
+                  type="button"
+                  className="icon-circle-btn"
+                  style={{
+                    width: 44,
+                    height: 44,
+                    background: 'rgba(255,255,255,0.12)',
+                    borderColor: 'rgba(255,255,255,0.2)',
+                    color: '#fff',
+                  }}
+                  aria-label="Full screen clock"
+                  title="Full screen clock"
+                  onClick={() => setIsFullscreen(true)}
+                >
+                  <Maximize2 size={18} />
+                </button>
               )}
             </div>
 
@@ -301,9 +382,19 @@ export function PapersTab({
 
             <div className="timer-actions">
               {!activeTimer && (
-                <button type="button" className="pill-btn lime" onClick={handleStart}>
-                  <Play size={16} /> Start Paper
-                </button>
+                <>
+                  <button type="button" className="pill-btn lime" onClick={handleStart}>
+                    <Play size={16} /> Start Paper
+                  </button>
+                  <button
+                    type="button"
+                    className="pill-btn"
+                    style={{ background: 'rgba(255,255,255,0.14)', borderColor: 'rgba(255,255,255,0.22)', color: '#fff' }}
+                    onClick={() => setIsFullscreen(true)}
+                  >
+                    <Maximize2 size={15} /> Full Screen
+                  </button>
+                </>
               )}
               {isRunning && (
                 <>
@@ -312,6 +403,14 @@ export function PapersTab({
                   </button>
                   <button type="button" className="pill-btn" style={{ color: '#141418' }} onClick={handleFinish}>
                     <Square size={15} /> Finish
+                  </button>
+                  <button
+                    type="button"
+                    className="pill-btn"
+                    style={{ background: 'rgba(255,255,255,0.14)', borderColor: 'rgba(255,255,255,0.22)', color: '#fff' }}
+                    onClick={() => setIsFullscreen(true)}
+                  >
+                    <Maximize2 size={15} /> Full Screen
                   </button>
                 </>
               )}
@@ -322,6 +421,14 @@ export function PapersTab({
                   </button>
                   <button type="button" className="pill-btn" style={{ color: '#141418' }} onClick={handleFinish}>
                     <Square size={15} /> Finish
+                  </button>
+                  <button
+                    type="button"
+                    className="pill-btn"
+                    style={{ background: 'rgba(255,255,255,0.14)', borderColor: 'rgba(255,255,255,0.22)', color: '#fff' }}
+                    onClick={() => setIsFullscreen(true)}
+                  >
+                    <Maximize2 size={15} /> Full Screen
                   </button>
                   <button type="button" className="pill-btn danger" onClick={handleResetTimer}>
                     <RotateCcw size={15} /> Reset
@@ -604,6 +711,29 @@ export function PapersTab({
           setDeleteTarget(null);
         }}
       />
+
+      {isFullscreen && (
+        <button
+          ref={fullscreenRef}
+          type="button"
+          className={`fullscreen-clock-overlay${
+            isCountdown && displaySec <= 300
+              ? ' urgent'
+              : isCountdown && displaySec <= 900
+                ? ' warning'
+                : ''
+          }`}
+          onClick={() => setIsFullscreen(false)}
+          aria-label="Exit fullscreen clock"
+        >
+          <div className="fullscreen-clock-title">
+            {activeTimer ? activeTimer.title : (newTitle.trim() || `${selectedSubject} Sample Paper`)}
+          </div>
+          <div className="fullscreen-clock-numbers">
+            {formatDuration(displaySec)}
+          </div>
+        </button>
+      )}
     </div>
   );
 }

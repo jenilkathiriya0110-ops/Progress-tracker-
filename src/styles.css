@@ -1213,6 +1213,85 @@ dialog::backdrop {
   animation: spin 0.9s linear infinite;
 }
 
+/* Distraction-free fullscreen paper clock */
+.fullscreen-clock-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  width: 100vw;
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(1rem, 3.5vh, 2.5rem);
+  padding:
+    max(24px, env(safe-area-inset-top, 0px))
+    max(24px, env(safe-area-inset-right, 0px))
+    max(24px, env(safe-area-inset-bottom, 0px))
+    max(24px, env(safe-area-inset-left, 0px));
+  background:
+    radial-gradient(60% 50% at 50% 45%, rgba(200, 236, 116, 0.09) 0%, transparent 70%),
+    #05060a;
+  color: #f8fafc;
+  border: none;
+  text-align: center;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+  overflow: hidden;
+}
+
+.fullscreen-clock-overlay.warning {
+  background:
+    radial-gradient(65% 55% at 50% 45%, rgba(245, 158, 11, 0.16) 0%, transparent 70%),
+    #090704;
+}
+
+.fullscreen-clock-overlay.urgent {
+  background:
+    radial-gradient(65% 55% at 50% 45%, rgba(239, 68, 68, 0.22) 0%, transparent 70%),
+    #0a0405;
+}
+
+.fullscreen-clock-title {
+  font-size: clamp(1.1rem, 2.8vw, 2rem);
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: rgba(248, 250, 252, 0.72);
+  max-width: min(90vw, 900px);
+  line-height: 1.25;
+  text-wrap: balance;
+}
+
+.fullscreen-clock-numbers {
+  font-size: clamp(4.1rem, 21vw, 17.5rem);
+  font-weight: 800;
+  letter-spacing: -0.045em;
+  line-height: 0.92;
+  font-variant-numeric: tabular-nums;
+  color: #f8fafc;
+  text-shadow: 0 0 60px rgba(200, 236, 116, 0.16);
+}
+
+.fullscreen-clock-overlay.warning .fullscreen-clock-numbers {
+  color: #fde68a;
+  text-shadow: 0 0 64px rgba(245, 158, 11, 0.28);
+}
+
+.fullscreen-clock-overlay.urgent .fullscreen-clock-numbers {
+  color: #fecaca;
+  text-shadow: 0 0 64px rgba(239, 68, 68, 0.34);
+}
+
+@media (orientation: landscape) {
+  .fullscreen-clock-numbers {
+    font-size: clamp(4.5rem, 23vw, 19rem);
+  }
+}
+
 /* Reduced motion */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
