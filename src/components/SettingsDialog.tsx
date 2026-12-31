@@ -226,6 +226,9 @@ export function SettingsDialog({
       <p className="backlog-date-chip" style={{ marginTop: 14, textAlign: 'center' }}>
         On iPhone/iPad Safari: tap Share → Add to Home Screen for full-screen app mode.
       </p>
+      <p className="backlog-date-chip" style={{ marginTop: 6, textAlign: 'center', fontWeight: 700, opacity: 0.85 }}>
+        Version v1.9.0 · Cache cbse-tracker-v9
+      </p>
     </dialog>
   );
 }
