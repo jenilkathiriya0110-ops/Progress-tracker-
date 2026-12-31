@@ -4,6 +4,7 @@ import {
   Maximize2,
   Pause,
   Pencil,
+  PictureInPicture2,
   Play,
   RotateCcw,
   Square,
@@ -62,6 +63,11 @@ export function PapersTab({
   const [formError, setFormError] = useState('');
   const [isFullscreen, setIsFullscreen] = useState(false);
   const fullscreenRef = useRef<HTMLButtonElement>(null);
+  const [isPipActive, setIsPipActive] = useState(false);
+  const [pipError, setPipError] = useState('');
+  const pipCanvasRef = useRef<HTMLCanvasElement>(null);
+  const pipVideoRef = useRef<HTMLVideoElement>(null);
+  const pipStreamRef = useRef<MediaStream | null>(null);
 
   // Keep ticking UI every second while timer is running
   useEffect(() => {
@@ -165,6 +171,177 @@ export function PapersTab({
   const isRunning = activeTimer?.status === 'running';
   const isPaused = activeTimer?.status === 'paused';
   const isFinished = activeTimer?.status === 'finished';
+
+  const currentPaperTitle = activeTimer
+    ? activeTimer.title
+    : newTitle.trim() || `${selectedSubject} Sample Paper`;
+
+  function drawPipFrame(sec: number, title: string, countdown: boolean) {
+    const canvas = pipCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const w = canvas.width;
+    const h = canvas.height;
+    const isUrgent = countdown && sec <= 300;
+    const isWarning = countdown && !isUrgent && sec <= 900;
+
+    // Background matching the fullscreen clock theme
+    ctx.fillStyle = isUrgent ? '#0a0405' : isWarning ? '#090704' : '#05060a';
+    ctx.fillRect(0, 0, w, h);
+
+    // Subtle radial glow
+    const grad = ctx.createRadialGradient(w / 2, h * 0.48, 20, w / 2, h * 0.48, w * 0.48);
+    if (isUrgent) {
+      grad.addColorStop(0, 'rgba(239, 68, 68, 0.28)');
+    } else if (isWarning) {
+      grad.addColorStop(0, 'rgba(245, 158, 11, 0.24)');
+    } else {
+      grad.addColorStop(0, 'rgba(200, 236, 116, 0.16)');
+    }
+    grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, w, h);
+
+    // Paper title (single clean truncated line)
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = 'rgba(248, 250, 252, 0.72)';
+    ctx.font = '600 28px -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif';
+    const maxTitleChars = 34;
+    const safeTitle = title.length > maxTitleChars ? `${title.slice(0, maxTitleChars - 1)}…` : title;
+    ctx.fillText(safeTitle, w / 2, h * 0.26, w - 56);
+
+    // Massive countdown / stopwatch numbers
+    ctx.fillStyle = isUrgent ? '#fecaca' : isWarning ? '#fde68a' : '#f8fafc';
+    ctx.font = '800 124px -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif';
+    ctx.fillText(formatDuration(sec), w / 2, h * 0.61, w - 40);
+  }
+
+  // Keep PiP canvas updated whenever time, title, or active status changes (using setInterval so background tabs keep ticking)
+  useEffect(() => {
+    if (!isPipActive) return;
+    const redraw = () => {
+      const now = Date.now();
+      const elapsed = computeElapsedSec(activeTimer, now);
+      const countdown = (activeTimer?.mode ?? newMode) === 'countdown';
+      const target = activeTimer?.targetDurationSec ?? DEFAULT_COUNTDOWN_SEC;
+      const sec = activeTimer ? (countdown ? Math.max(0, target - elapsed) : elapsed) : countdown ? DEFAULT_COUNTDOWN_SEC : 0;
+      const title = activeTimer ? activeTimer.title : newTitle.trim() || `${selectedSubject} Sample Paper`;
+      drawPipFrame(sec, title, countdown);
+    };
+    redraw();
+    const id = window.setInterval(redraw, 500);
+    return () => window.clearInterval(id);
+  }, [isPipActive, activeTimer, newMode, newTitle, selectedSubject]);
+
+  // Listen for PiP exit events from OS / browser chrome
+  useEffect(() => {
+    const video = pipVideoRef.current as (HTMLVideoElement & {
+      webkitPresentationMode?: string;
+    }) | null;
+    if (!video) return;
+
+    const onLeave = () => {
+      setIsPipActive(false);
+    };
+    const onWebkitMode = () => {
+      setIsPipActive(video.webkitPresentationMode === 'picture-in-picture');
+    };
+
+    video.addEventListener('leavepictureinpicture', onLeave);
+    video.addEventListener('webkitpresentationmodechanged', onWebkitMode);
+    return () => {
+      video.removeEventListener('leavepictureinpicture', onLeave);
+      video.removeEventListener('webkitpresentationmodechanged', onWebkitMode);
+    };
+  }, []);
+
+  // Stop PiP stream cleanly on unmount
+  useEffect(() => {
+    return () => {
+      if (pipStreamRef.current) {
+        pipStreamRef.current.getTracks().forEach((t) => t.stop());
+        pipStreamRef.current = null;
+      }
+    };
+  }, []);
+
+  async function handleTogglePip() {
+    setPipError('');
+    const video = pipVideoRef.current as (HTMLVideoElement & {
+      webkitSupportsPresentationMode?: (mode: string) => boolean;
+      webkitSetPresentationMode?: (mode: string) => void;
+      webkitPresentationMode?: string;
+    }) | null;
+    const canvas = pipCanvasRef.current;
+    if (!video || !canvas) return;
+
+    // Exit PiP if already active
+    if (isPipActive) {
+      try {
+        if (document.pictureInPictureElement) {
+          await document.exitPictureInPicture();
+        } else if (
+          video.webkitPresentationMode === 'picture-in-picture' &&
+          typeof video.webkitSetPresentationMode === 'function'
+        ) {
+          video.webkitSetPresentationMode('inline');
+        }
+      } catch {
+        // ignore
+      }
+      setIsPipActive(false);
+      return;
+    }
+
+    const canStandardPip =
+      Boolean(document.pictureInPictureEnabled) &&
+      typeof video.requestPictureInPicture === 'function';
+    const canWebkitPip =
+      typeof video.webkitSupportsPresentationMode === 'function' &&
+      video.webkitSupportsPresentationMode('picture-in-picture') &&
+      typeof video.webkitSetPresentationMode === 'function';
+
+    if (!canStandardPip && !canWebkitPip) {
+      setPipError('Floating timer (Picture-in-Picture) is not supported in this browser. Try Safari on iPhone/iPad or Chrome/Edge.');
+      return;
+    }
+
+    if (typeof canvas.captureStream !== 'function') {
+      setPipError('Floating timer stream is not supported in this browser.');
+      return;
+    }
+
+    try {
+      // Paint an initial frame BEFORE creating stream & starting playback (critical for iOS Safari)
+      drawPipFrame(displaySec, currentPaperTitle, isCountdown);
+
+      if (!pipStreamRef.current) {
+        pipStreamRef.current = canvas.captureStream(2);
+      }
+      if (video.srcObject !== pipStreamRef.current) {
+        video.srcObject = pipStreamRef.current;
+      }
+
+      await video.play();
+
+      if (canStandardPip) {
+        await video.requestPictureInPicture();
+      } else if (canWebkitPip) {
+        video.webkitSetPresentationMode!('picture-in-picture');
+      }
+      setIsPipActive(true);
+    } catch (err) {
+      setPipError(
+        err instanceof Error
+          ? `Could not open floating timer: ${err.message}`
+          : 'Could not open floating timer. Try again after tapping Start Paper.'
+      );
+      setIsPipActive(false);
+    }
+  }
 
   function handleStart() {
     setFormError('');
@@ -394,6 +571,19 @@ export function PapersTab({
                   >
                     <Maximize2 size={15} /> Full Screen
                   </button>
+                  <button
+                    type="button"
+                    className={`pill-btn${isPipActive ? ' lime' : ''}`}
+                    style={
+                      isPipActive
+                        ? undefined
+                        : { background: 'rgba(255,255,255,0.14)', borderColor: 'rgba(255,255,255,0.22)', color: '#fff' }
+                    }
+                    onClick={handleTogglePip}
+                    aria-pressed={isPipActive}
+                  >
+                    <PictureInPicture2 size={15} /> {isPipActive ? 'Stop Float' : 'Float'}
+                  </button>
                 </>
               )}
               {isRunning && (
@@ -411,6 +601,19 @@ export function PapersTab({
                     onClick={() => setIsFullscreen(true)}
                   >
                     <Maximize2 size={15} /> Full Screen
+                  </button>
+                  <button
+                    type="button"
+                    className={`pill-btn${isPipActive ? ' lime' : ''}`}
+                    style={
+                      isPipActive
+                        ? undefined
+                        : { background: 'rgba(255,255,255,0.14)', borderColor: 'rgba(255,255,255,0.22)', color: '#fff' }
+                    }
+                    onClick={handleTogglePip}
+                    aria-pressed={isPipActive}
+                  >
+                    <PictureInPicture2 size={15} /> {isPipActive ? 'Stop Float' : 'Float'}
                   </button>
                 </>
               )}
@@ -430,6 +633,19 @@ export function PapersTab({
                   >
                     <Maximize2 size={15} /> Full Screen
                   </button>
+                  <button
+                    type="button"
+                    className={`pill-btn${isPipActive ? ' lime' : ''}`}
+                    style={
+                      isPipActive
+                        ? undefined
+                        : { background: 'rgba(255,255,255,0.14)', borderColor: 'rgba(255,255,255,0.22)', color: '#fff' }
+                    }
+                    onClick={handleTogglePip}
+                    aria-pressed={isPipActive}
+                  >
+                    <PictureInPicture2 size={15} /> {isPipActive ? 'Stop Float' : 'Float'}
+                  </button>
                   <button type="button" className="pill-btn danger" onClick={handleResetTimer}>
                     <RotateCcw size={15} /> Reset
                   </button>
@@ -441,6 +657,21 @@ export function PapersTab({
                 </button>
               )}
             </div>
+
+            {pipError && (
+              <p
+                role="alert"
+                style={{
+                  margin: '12px 0 0',
+                  textAlign: 'center',
+                  fontSize: '0.8rem',
+                  color: '#fca5a5',
+                  fontWeight: 600,
+                }}
+              >
+                {pipError}
+              </p>
+            )}
           </section>
 
           {/* Finish Log Form (autosaved draft) */}
@@ -734,6 +965,22 @@ export function PapersTab({
           </div>
         </button>
       )}
+
+      {/* Offscreen canvas + muted video backing OS-level Picture-in-Picture floating timer */}
+      <canvas
+        ref={pipCanvasRef}
+        width={640}
+        height={320}
+        aria-hidden="true"
+        style={{ position: 'fixed', width: 1, height: 1, opacity: 0.001, pointerEvents: 'none', bottom: 0, right: 0 }}
+      />
+      <video
+        ref={pipVideoRef}
+        muted
+        playsInline
+        aria-hidden="true"
+        style={{ position: 'fixed', width: 1, height: 1, opacity: 0.001, pointerEvents: 'none', bottom: 0, right: 0 }}
+      />
     </div>
   );
 }
