@@ -258,6 +258,26 @@ export function PapersTab({
     };
   }, []);
 
+  // Pre-warm the offscreen canvas stream & video metadata so tapping Float can invoke PiP
+  // synchronously inside the user-gesture handler without losing user activation on iOS Safari.
+  useEffect(() => {
+    const canvas = pipCanvasRef.current;
+    const video = pipVideoRef.current;
+    if (!canvas || !video || typeof canvas.captureStream !== 'function') return;
+    try {
+      drawPipFrame(displaySec, currentPaperTitle, isCountdown);
+      if (!pipStreamRef.current) {
+        pipStreamRef.current = canvas.captureStream(2);
+      }
+      if (video.srcObject !== pipStreamRef.current) {
+        video.srcObject = pipStreamRef.current;
+      }
+    } catch {
+      // Ignore if browser blocks captureStream
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // Stop PiP stream cleanly on unmount
   useEffect(() => {
     return () => {
@@ -268,7 +288,7 @@ export function PapersTab({
     };
   }, []);
 
-  async function handleTogglePip() {
+  function handleTogglePip() {
     setPipError('');
     const video = pipVideoRef.current as (HTMLVideoElement & {
       webkitSupportsPresentationMode?: (mode: string) => boolean;
@@ -282,7 +302,7 @@ export function PapersTab({
     if (isPipActive) {
       try {
         if (document.pictureInPictureElement) {
-          await document.exitPictureInPicture();
+          void document.exitPictureInPicture().catch(() => {});
         } else if (
           video.webkitPresentationMode === 'picture-in-picture' &&
           typeof video.webkitSetPresentationMode === 'function'
@@ -315,9 +335,8 @@ export function PapersTab({
     }
 
     try {
-      // Paint an initial frame BEFORE creating stream & starting playback (critical for iOS Safari)
+      // Paint an initial frame & ensure stream is attached synchronously
       drawPipFrame(displaySec, currentPaperTitle, isCountdown);
-
       if (!pipStreamRef.current) {
         pipStreamRef.current = canvas.captureStream(2);
       }
@@ -325,14 +344,30 @@ export function PapersTab({
         video.srcObject = pipStreamRef.current;
       }
 
-      await video.play();
-
-      if (canStandardPip) {
-        await video.requestPictureInPicture();
-      } else if (canWebkitPip) {
-        video.webkitSetPresentationMode!('picture-in-picture');
+      // IMPORTANT: Do NOT `await video.play()` before requesting PiP!
+      // Awaiting breaks the synchronous user-activation token on iOS Safari & Chrome.
+      const playPromise = video.play();
+      if (playPromise && typeof playPromise.catch === 'function') {
+        playPromise.catch(() => {});
       }
-      setIsPipActive(true);
+
+      if (canWebkitPip) {
+        // On iOS/iPadOS Safari, webkitSetPresentationMode must run synchronously inside the click handler
+        video.webkitSetPresentationMode!('picture-in-picture');
+        setIsPipActive(true);
+      } else if (canStandardPip) {
+        video
+          .requestPictureInPicture()
+          .then(() => setIsPipActive(true))
+          .catch((err) => {
+            setPipError(
+              err instanceof Error
+                ? `Could not open floating timer: ${err.message}`
+                : 'Could not open floating timer. Tap Float again.'
+            );
+            setIsPipActive(false);
+          });
+      }
     } catch (err) {
       setPipError(
         err instanceof Error
